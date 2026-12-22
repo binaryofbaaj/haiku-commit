@@ -10,15 +10,23 @@ haiku-commit reads the day's commit messages and writes a 5-7-5 haiku from them.
 
 ## Install
 
-**macOS 13 or later**, Apple Silicon or Intel:
+**macOS 13 or later**, Apple Silicon or Intel, in Terminal:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/binaryofbaaj/haiku-commit/main/install.sh | sh
 ```
 
-**From source:** `git clone https://github.com/binaryofbaaj/haiku-commit && cd haiku-commit && make install`
+**Windows 10 or 11**, in PowerShell or Windows Terminal:
 
-**Uninstall:** `haiku-commit --unschedule; rm ~/.local/bin/haiku-commit`
+```powershell
+irm https://raw.githubusercontent.com/binaryofbaaj/haiku-commit/main/install.ps1 | iex
+```
+
+On Windows, `--schedule` makes a Task Scheduler task instead of a launchd job, and git needs to be on your PATH ([Git for Windows](https://git-scm.com/download/win)).
+
+**From source:** `git clone https://github.com/binaryofbaaj/haiku-commit && cd haiku-commit && make install` (on Windows, with [Swift](https://www.swift.org/install/windows/) installed: `.\build.ps1`)
+
+**Uninstall:** `haiku-commit --unschedule; rm ~/.local/bin/haiku-commit` (on Windows: `Remove-Item -Recurse $env:LOCALAPPDATA\Programs\haiku-commit`)
 
 ## Use
 
@@ -53,4 +61,5 @@ Everything stays on your Mac. haiku-commit runs `git log`, and nothing is sent a
 make            # .build/haiku-commit
 make install    # ~/.local/bin/haiku-commit
 make dist       # universal release package: dist/haiku-commit-macos.tar.gz
+.\build.ps1 -Package   # Windows release package: dist\haiku-commit-windows-x64.zip
 ```

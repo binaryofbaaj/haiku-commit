@@ -4,7 +4,8 @@ import Foundation
 
 private func git(_ dir: String, _ args: [String]) -> String? {
     let p = Process()
-    p.executableURL = URL(fileURLWithPath: "/usr/bin/git")
+    guard let gitPath = Console.find("git") else { return nil }
+    p.executableURL = URL(fileURLWithPath: gitPath)
     p.arguments = ["-C", dir] + args
     let out = Pipe()
     p.standardOutput = out
@@ -76,29 +77,65 @@ private func journalEntry(_ poem: Poem, picture: Canvas, day: Day) -> String {
     """
 }
 
-// A launchd job that writes the day's haiku into the journal every evening.
+// A job that writes the day's haiku into the journal every evening:
+// a launchd agent on a Mac, a Task Scheduler task on Windows.
 private func schedule(at time: String, journal: String, folder: String?) throws {
     let parts = time.split(separator: ":").compactMap { Int($0) }
     guard parts.count == 2, (0..<24).contains(parts[0]), (0..<60).contains(parts[1]) else { throw NSError(domain: "time", code: 1) }
     let exe = URL(fileURLWithPath: CommandLine.arguments[0]).resolvingSymlinksInPath().path
     let program = [exe, "--journal", journal] + (folder.map { ["--all", $0] } ?? [])
+    let cwd = FileManager.default.currentDirectoryPath
+    #if os(Windows)
+    // A small .cmd that starts in the right folder; Task Scheduler runs it daily.
+    let quoted = program.map { "\"\($0)\"" }.joined(separator: " ")
+    let script = "@echo off\r\ncd /d \"\(cwd)\"\r\n\(quoted)\r\n"
+    try FileManager.default.createDirectory(at: taskScript.deletingLastPathComponent(), withIntermediateDirectories: true)
+    try script.write(to: taskScript, atomically: true, encoding: .utf8)
+    let hhmm = String(format: "%02d:%02d", parts[0], parts[1])
+    guard shell(schtasks, ["/Create", "/F", "/SC", "DAILY", "/ST", hhmm, "/TN", taskName, "/TR", "\"\(taskScript.path)\""]) == 0 else {
+        throw NSError(domain: "schtasks", code: 2)
+    }
+    #else
     let plist: [String: Any] = ["Label": "com.haiku-commit.evening", "ProgramArguments": program,
                                 "StartCalendarInterval": ["Hour": parts[0], "Minute": parts[1]],
-                                "WorkingDirectory": FileManager.default.currentDirectoryPath]
+                                "WorkingDirectory": cwd]
     let url = agentURL
     try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
     try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0).write(to: url)
     _ = shell("/bin/launchctl", ["unload", url.path]); _ = shell("/bin/launchctl", ["load", url.path])
+    #endif
 }
 
+private func unschedule() {
+    #if os(Windows)
+    _ = shell(schtasks, ["/Delete", "/F", "/TN", taskName])
+    try? FileManager.default.removeItem(at: taskScript)
+    #else
+    _ = shell("/bin/launchctl", ["unload", agentURL.path])
+    try? FileManager.default.removeItem(at: agentURL)
+    #endif
+}
+
+#if os(Windows)
+private let taskName = "haiku-commit evening"
+private var schtasks: String {
+    URL(fileURLWithPath: ProcessInfo.processInfo.environment["SystemRoot"] ?? "C:\\Windows").appendingPathComponent("System32\\schtasks.exe").path
+}
+private var taskScript: URL {
+    let base = ProcessInfo.processInfo.environment["LOCALAPPDATA"] ?? NSHomeDirectory()
+    return URL(fileURLWithPath: base).appendingPathComponent("haiku-commit").appendingPathComponent("evening.cmd")
+}
+#else
 private var agentURL: URL {
     URL(fileURLWithPath: ProcessInfo.processInfo.environment["HOME"] ?? NSHomeDirectory()).appendingPathComponent("Library/LaunchAgents/com.haiku-commit.evening.plist")
 }
+#endif
 
 private func shell(_ path: String, _ args: [String]) -> Int32 {
     let p = Process(); p.executableURL = URL(fileURLWithPath: path); p.arguments = args
     p.standardOutput = Pipe(); p.standardError = Pipe()
-    try? p.run(); p.waitUntilExit(); return p.terminationStatus
+    guard (try? p.run()) != nil else { return -1 }
+    p.waitUntilExit(); return p.terminationStatus
 }
 
 // ---------------------------------------------------------------- main
@@ -113,16 +150,16 @@ private func shell(_ path: String, _ args: [String]) -> Int32 {
       haiku-commit --everyone            Include other people's commits, not just yours
       haiku-commit --journal haiku.md    Also add the poem to a journal (newest at the bottom)
       haiku-commit --schedule 21:00 --journal ~/haiku.md [--all ~/Projects]
-                                         Write the journal entry every evening (a launchd job)
+                                         Write the journal entry every evening (launchd on a Mac, Task Scheduler on Windows)
       haiku-commit --unschedule          Stop the evening job
     """
 
     static func main() {
+        Console.setup()
         var args = Array(CommandLine.arguments.dropFirst())
         if args.contains("--help") || args.contains("-h") { print(usage); return }
         if args == ["--unschedule"] {
-            _ = shell("/bin/launchctl", ["unload", agentURL.path])
-            try? FileManager.default.removeItem(at: agentURL)
+            unschedule()
             print("The evening haiku is unscheduled."); return
         }
         func take(_ flag: String) -> String? {
@@ -144,7 +181,7 @@ private func shell(_ path: String, _ args: [String]) -> Int32 {
 
         if let when {
             guard let journal else { fail("--schedule needs --journal PATH, the file to write to") }
-            do { try schedule(at: when, journal: journal, folder: folder) } catch { fail("Use --schedule HH:MM") }
+            do { try schedule(at: when, journal: journal, folder: folder) } catch { fail((error as NSError).domain == "time" ? "Use --schedule HH:MM" : "Couldn't create the scheduled task.") }
             print("Every evening at \(when), the day's haiku goes into \(journal). Undo with: haiku-commit --unschedule")
             return
         }
@@ -161,7 +198,7 @@ private func shell(_ path: String, _ args: [String]) -> Int32 {
         let poem = Composer.compose(d, seed: seed)
         let picture = Ink.paint(poem, width: 46, height: 13, seed: seed)
 
-        let color = isatty(STDOUT_FILENO) == 1 && ProcessInfo.processInfo.environment["NO_COLOR"] == nil
+        let color = Console.stdoutIsTTY && ProcessInfo.processInfo.environment["NO_COLOR"] == nil
             || ProcessInfo.processInfo.environment["FORCE_COLOR"] != nil
         print(card(poem, picture: picture, day: d, color: color))
         if let journal {
